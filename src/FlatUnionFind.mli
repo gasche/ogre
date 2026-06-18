@@ -86,6 +86,16 @@ module type UF = sig
   end)
   : Hachis.HashSet.SET with type element = point
 
+  (**The functor [HashMap] offers point-indexed hash maps. The user
+     must specify the equivalence relation on points to use, and the
+     type of values. *)
+  module HashMap (_ : sig
+    type t = point
+    val hash  : point -> int
+    val equal : point -> point -> bool
+  end)(V : sig type t end)
+  : Hachis.HashMap.MAP with type key = point and type value = V.t
+
 end
 
 (**Applying the functor [Make] creates a fresh instance of the union-find

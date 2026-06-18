@@ -82,6 +82,16 @@ module type UF = sig
   end)
   : Hachis.HashSet.SET with type element = point
 
+  (**The functor [HashMap] offers point-indexed hash maps. The user
+     must specify the equivalence relation on points to use, and the
+     type of values. *)
+  module HashMap (_ : sig
+    type t = point
+    val hash  : point -> int
+    val equal : point -> point -> bool
+  end)(V : sig type t end)
+  : Hachis.HashMap.MAP with type key = point and type value = V.t
+
 end
 
 module V = Hector.Int
@@ -299,6 +309,13 @@ module S = struct
   let tomb = -2
 end
 
+module MonoArray(V : sig type t end) : Hachis.HashMap.ARRAY with type element = V.t = struct
+  type element = V.t
+  type t = element array
+  let empty = [||]
+  include (Array : module type of Array with type 'a t := 'a array)
+end
+
 module HashSet (K : sig
   type t = point
   val hash  : point -> int
@@ -311,5 +328,12 @@ end) =
        array, all slots are initialized with arbitrary integer values. Thus,
        if an array slot was read before it is ever written, then an
        arbitrary integer value would be silently converted to a point. *)
+
+module HashMap (K : sig
+  type t = point
+  val hash  : point -> int
+  val equal : point -> point -> bool
+end)(V : sig type t end) =
+  Hachis.HashMap.Make_(K)(S)(Hector.IntArray)(MonoArray(V))
 
 end
