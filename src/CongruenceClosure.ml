@@ -271,7 +271,7 @@ module Watch = struct
     point -> point -> unit
 
   type point_loses_structure =
-    point -> unit
+    point -> structure -> unit
 
   type observers = {
     mutable new_point : new_point list;
@@ -314,8 +314,8 @@ module Trigger = struct
   let fusion (victim : point) (survivor : point) =
     List.iter (fun o -> o victim survivor) observers.fusion
 
-  let point_loses_structure (p : point) =
-    List.iter (fun o -> o p) observers.point_loses_structure
+  let point_loses_structure (p : point) (s : structure) =
+    List.iter (fun o -> o p s) observers.point_loses_structure
 
 end
 
@@ -1070,9 +1070,10 @@ let[@inline] process_point x =
          repaired. *)
       (* Any occurrence of [x] in a parent list is now garbage, as [x] has
          no structure. Parent lists are cleaned up when they are scanned. *)
+      let s = S.get x in
       S.destroy x;
       (* Invoke the observer. *)
-      Trigger.point_loses_structure x
+      Trigger.point_loses_structure x s
 
 (* -------------------------------------------------------------------------- *)
 

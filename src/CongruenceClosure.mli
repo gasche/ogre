@@ -120,7 +120,7 @@ module Make (Structure : STRUCTURE) () : sig
        congruence closure algorithm detects that two points in the same
        equivalence class have the same structure. *)
     type point_loses_structure =
-      point -> unit
+      point -> structure -> unit
 
     (**[new_point o] installs [o] as an observer of "new point" events. *)
     val new_point : new_point -> unit
