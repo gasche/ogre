@@ -1,4 +1,11 @@
 (executable
   (name test)
+  (modules reference test)
   (libraries ogre testlib monolith grenier.congre)
+)
+
+(executable
+  (name unit_tests)
+  (modules unit_tests)
+  (libraries ogre)
 )

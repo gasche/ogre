@@ -48,6 +48,33 @@ module type STRUCTURE = sig
 
 end
 
+module type STRUCTURE_DISCR = sig
+  (** For pattern-matching we need to recognize the 'head constructor'
+      of a structure, and be able to efficiently group structures by
+      this head constructor. We call this head constructor
+      a 'discriminant', and we expect that two structures with the
+      same discriminant have the same arity. (In particular, if you
+      have n-ary constructors in your structure, then the
+      corresponding discriminant should carry the arity.) ) *)
+
+  (** The type of structures being discriminated. *)
+  type 'a structure
+  
+  (** The type of discriminants *)
+  type t
+  val equal : t -> t -> bool
+  val compare : t -> t -> int
+  val hash : t -> int
+  val show : t -> string
+
+  val discriminate : 'a structure -> t
+
+  (** We guarantee that we will only call [iter2] on pairs of
+      structures with the same discriminant, and expect that it will
+      correctly iterate on their children pairwise. *)
+  val iter2 : ('a -> 'b -> unit) -> 'a structure -> 'b structure -> unit
+end
+
 (**[Make(Structure)()] creates a fresh instance of the congruence closure
    algorithm. This instance has mutable internal state. *)
 module Make (Structure : STRUCTURE) () : sig
@@ -67,7 +94,8 @@ module Make (Structure : STRUCTURE) () : sig
   (**[construct s] returns a point [x] whose structure is [s] or equivalent
      to [s]. In other words, it returns a point [x] such that the equation
      [x = s] holds. This may be a new point or a pre-existing point: indeed,
-     a point with the desired structure may already exist. The structure [s]
+     a point with the d
+esired structure may already exist. The structure [s]
      must be nonnull. *)
   val construct : structure -> point
 
@@ -120,7 +148,7 @@ module Make (Structure : STRUCTURE) () : sig
        congruence closure algorithm detects that two points in the same
        equivalence class have the same structure. *)
     type point_loses_structure =
-      point -> structure -> unit
+      victim:point -> survivor:point -> unit
 
     (**[new_point o] installs [o] as an observer of "new point" events. *)
     val new_point : new_point -> unit
@@ -138,4 +166,18 @@ module Make (Structure : STRUCTURE) () : sig
 
   end
 
+  module Match (Discr : STRUCTURE_DISCR with type 'a structure = 'a Structure.t) : sig
+    type 'v pattern =
+    | Var of 'v
+    | S of 'v pattern Discr.structure
+
+    type 'v subst = ('v * point) list
+
+    val instantiate : 'v pattern -> 'v subst -> point
+
+    val find_all : 'v pattern -> (point -> 'v subst -> unit) -> unit
+
+    type 'v rule = 'v pattern * 'v pattern
+    val rewrite : 'v rule list -> unit
+  end
 end

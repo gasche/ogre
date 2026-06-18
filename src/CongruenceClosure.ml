@@ -112,6 +112,19 @@ let debug =
 let[@inline] debug_only () =
   assert debug
 
+(* Register invariants to be checked regularly. *)
+
+let registered_checks = Vector.create ()
+let register_check check_fn =
+  Vector.push registered_checks check_fn
+
+let check () =
+  debug_only ();
+  Vector.iter (fun check_fn -> check_fn ()) registered_checks
+
+let[@inline] check () =
+  if debug then check()
+
 (* -------------------------------------------------------------------------- *)
 
 (* The algorithm is parameterized over the structure of terms. *)
@@ -127,7 +140,34 @@ module type STRUCTURE = sig
   val show    : ('a -> string) -> 'a t -> string
 end
 
-module Make (Structure : STRUCTURE) () = struct
+module type STRUCTURE_DISCR = sig
+  (** For pattern-matching we need to recognize the 'head constructor'
+      of a structure, and be able to efficiently group structures by
+      this head constructor. We call this head constructor
+      a 'discriminant', and we expect that two structures with the
+      same discriminant have the same arity. (In particular, if you
+      have n-ary constructors in your structure, then the
+      corresponding discriminant should carry the arity.) ) *)
+
+  (** The type of structures being discriminated. *)
+  type 'a structure
+  
+  (** The type of discriminants *)
+  type t
+  val equal : t -> t -> bool
+  val compare : t -> t -> int
+  val hash : t -> int
+  val show : t -> string
+
+  val discriminate : 'a structure -> t
+
+  (** We guarantee that we will only call [iter2] on pairs of
+      structures with the same discriminant, and expect that it will
+      correctly iterate on their children pairwise. *)
+  val iter2 : ('a -> 'b -> unit) -> 'a structure -> 'b structure -> unit
+end
+
+module Make (GStructure : STRUCTURE) () = struct
 
 (* -------------------------------------------------------------------------- *)
 
@@ -147,8 +187,8 @@ type index =
 let[@inline] index (x : point) : index =
   (x : point :> index)
 
-let show =
-  U.show
+let show p =
+  "?" ^ U.show p
 
 (* [equal] determines whether two points are the same point. *)
 
@@ -170,6 +210,12 @@ let is_canonical =
 let is_noncanonical x =
   not (is_canonical x)
 
+module Repr = struct
+  type t = point
+  let of_point = U.find
+  let[@warning "-unused-value-declaration"] equal = U.equiv 
+end
+
 (* -------------------------------------------------------------------------- *)
 
 (* We manipulate structures whose leaves are points. We refer to them simply
@@ -181,7 +227,7 @@ let is_noncanonical x =
    pair of integers" (page 760). *)
 
 type structure =
-  point Structure.t
+  point GStructure.t
 
 (* We specialize the module [Structure] to the case where leaves are points. *)
 
@@ -194,25 +240,25 @@ module Structure = struct
   type t = structure
 
   let null : structure =
-    Structure.null
+    GStructure.null
 
  let nonnull : structure -> bool =
-   Structure.nonnull
+   GStructure.nonnull
 
   let[@inline] equal (s1 : structure) (s2 : structure) =
-    Structure.equal U.equal s1 s2
+    GStructure.equal U.equal s1 s2
 
   let[@inline] hash (s : structure) =
-    Structure.hash U.hash s
+    GStructure.hash U.hash s
 
   let iter : (point -> unit) -> structure -> unit =
-    Structure.iter
+    GStructure.iter
 
   let map : (point -> point) -> structure -> structure =
-    Structure.map
+    GStructure.map
 
   let show (s : structure) =
-    Structure.show U.show s
+    GStructure.show show s
 
   (* [forall] can be defined in terms of [iter]. This is a little clumsy,
      but removes the need for the user to provide [forall]. This function
@@ -270,8 +316,10 @@ module Watch = struct
   type fusion =
     victim:point -> survivor:point -> unit
 
+  (* TODO: no need for the structure after all, we can always get it
+     by asking for the structure of the new representative. *)
   type point_loses_structure =
-    point -> structure -> unit
+    victim:point -> survivor:point -> unit
 
   type observers = {
     mutable new_point : new_point list;
@@ -314,8 +362,8 @@ module Trigger = struct
   let fusion ~(victim : point) ~(survivor : point) =
     List.iter (fun o -> o ~victim ~survivor) observers.fusion
 
-  let point_loses_structure (p : point) (s : structure) =
-    List.iter (fun o -> o p s) observers.point_loses_structure
+  let point_loses_structure ~(victim : point) ~(survivor : point) =
+    List.iter (fun o -> o ~victim ~survivor) observers.point_loses_structure
 
 end
 
@@ -758,6 +806,7 @@ end
      [p] appears in the parent list
      of every child [x] of [canonicalize s]. *)
 
+
 let parent_invariant_direct () =
   debug_only();
   U.iter @@ fun x ->
@@ -778,6 +827,8 @@ let parent_invariant () =
   debug_only();
   parent_invariant_direct();
   parent_invariant_reverse()
+
+let () = register_check parent_invariant
 
 (* -------------------------------------------------------------------------- *)
 
@@ -838,6 +889,13 @@ let main_invariant n =
   if S.has_structure x then
     assert marked.(index x)
 
+let () = register_check (fun () ->
+  let n = U.population() in
+  assert (S.length() = n);
+  assert (Parent.length() = n);
+  main_invariant n;
+)
+
 (* -------------------------------------------------------------------------- *)
 
 (* The algorithm maintains a congruence invariant: two distinct points cannot
@@ -870,21 +928,7 @@ let congruence_invariant () =
     T.add table s x
   end
 
-(* -------------------------------------------------------------------------- *)
-
-(* Put all invariants together. *)
-
-let check () =
-  debug_only();
-  let n = U.population() in
-  assert (S.length() = n);
-  assert (Parent.length() = n);
-  main_invariant n;
-  parent_invariant();
-  congruence_invariant()
-
-let[@inline] check () =
-  if debug then check()
+let () = register_check congruence_invariant
 
 (* -------------------------------------------------------------------------- *)
 
@@ -1068,12 +1112,11 @@ let[@inline] process_point x =
          invariant is preserved, even though [x] is now neither in the hash
          set nor in the pending set. And, the congruence invariant is
          repaired. *)
+      S.destroy x;
       (* Any occurrence of [x] in a parent list is now garbage, as [x] has
          no structure. Parent lists are cleaned up when they are scanned. *)
-      let s = S.get x in
-      S.destroy x;
       (* Invoke the observer. *)
-      Trigger.point_loses_structure x s
+      Trigger.point_loses_structure ~victim:x ~survivor:x'
 
 (* -------------------------------------------------------------------------- *)
 
@@ -1167,7 +1210,7 @@ let process_equation (x, y) =
     (* The victim no longer has a parent list. *)
     Parent.kill victim;
     (* Invoke the observer. *)
-    Trigger.fusion ~victim ~survivor
+    Trigger.fusion ~victim ~survivor;
   end
 
 (* -------------------------------------------------------------------------- *)
@@ -1290,6 +1333,194 @@ let[@inline] equiv x y =
   process();
   check();
   equiv x y
+
+module Match (Discr : STRUCTURE_DISCR with type 'a structure = 'a GStructure.t) = struct
+  type 'v pattern =
+    | Var of 'v
+    | S of 'v pattern Discr.structure
+
+  type 'v subst = ('v * point) list
+
+  let instantiate p env =
+    let rec inst = function
+      | Var v ->
+        List.assoc v env
+      | S s -> construct (GStructure.map inst s)
+    in inst p
+
+  (** For each equivalence class of points, we maintain a partition of
+      the set of points per discriminant. *)
+  module PointSet = U.HashSet(U)
+  module ByDiscr = Hashtbl.Make(Discr)
+  type class_partition = PointSet.t ByDiscr.t
+  module Partitions = U.HashMap(U)(struct type t = class_partition end)
+  type partitions = Partitions.t
+
+  (* First we define the partitions from the current state, then
+     we install watchers to maintain them. *)
+  let partitions : partitions =
+    (* First restore the congruence invariants, *)
+    process (); check ();
+
+    let partitions = Partitions.create () in
+    (* then iterate over all points with structure and add them
+       to the right point-set. *)
+    H.iter (fun p ->
+      let repr = U.find p in
+      let discr = Discr.discriminate (S.get p) in
+      let partition =
+        Partitions.find_value_else_add partitions repr (ByDiscr.create 1) in
+      let point_set =
+        try ByDiscr.find partition discr
+        with _ ->
+          let s = PointSet.create () in
+          ByDiscr.add partition discr s;
+          s
+      in
+      let absent = PointSet.replace point_set p in
+      assert absent
+    );
+    partitions
+
+  let partitions_invariant () =
+    partitions |> Partitions.iter @@ fun repr partition ->
+    assert (U.is_representative repr);
+    partition |> ByDiscr.iter @@ fun discr point_set ->
+    point_set |> PointSet.iter @@ fun x ->
+    let s = S.get x in
+    assert (U.equiv x repr);
+    assert (Structure.nonnull s);
+    assert Discr.(equal (discriminate s) discr);
+    ()
+
+  let () = register_check partitions_invariant
+
+  let () = Watch.new_point (fun x ->
+    say "Watch.new_point %d\n" (x :> int)
+  )
+
+  (* When a new point appears, we populate a single-element partition
+     that contains the point itself. *)
+  let () = Watch.new_point_with_structure (fun x s ->
+    let discr = Discr.discriminate s in
+    assert (is_canonical x);
+    let point_set = PointSet.create () in
+    let absent = PointSet.add_if_absent point_set x in
+    assert absent;
+    let partition = ByDiscr.create 1 in
+    ByDiscr.add partition discr point_set;
+    let absent = Partitions.add_if_absent partitions x partition in
+    assert absent;
+  )
+
+  (* If a point loses its structure, we remove it from the
+     corresponding pointset of its representative. *)
+  let () = Watch.point_loses_structure (fun ~victim ~survivor -> 
+    let repr = Repr.of_point victim in
+    let partition = Partitions.find partitions repr in
+    let s = S.get survivor in
+    let discr = Discr.discriminate s in
+    match ByDiscr.find partition discr with
+    | exception Not_found ->
+      invalid_arg "All points should be included in a point_set"
+    | point_set ->
+      PointSet.remove point_set victim
+  )
+
+  (* When two equivalence classes get fused, we fuse their partitions together. *)
+  let () = Watch.fusion (fun ~victim ~survivor ->
+    match Partitions.find_value_and_remove partitions victim with
+    | exception Not_found -> ()
+    | victim_partition ->
+      if not (Partitions.mem partitions survivor) then begin
+        let absent = Partitions.replace partitions survivor victim_partition in
+        assert absent
+      end else begin
+        let survivor_partition = Partitions.find_value partitions survivor in
+        victim_partition |> ByDiscr.iter (fun discr victim_set ->
+          match ByDiscr.find survivor_partition discr with
+          | exception Not_found ->
+            ByDiscr.add survivor_partition discr victim_set
+          | survivor_set ->
+            victim_set |> PointSet.iter (fun x ->
+              ignore (PointSet.add_if_absent survivor_set x)
+            )
+        )
+      end
+  )
+
+
+  (* A naive implementation of rule rewriting, where we consider all
+     terms during each rewriting step. Instead we should do the following:
+     - compute a discrimination tree from our set of lhs patterns
+     - use a watcher on new structures to fire rewrite rules
+  *)
+  let find_all (type v) (p : v pattern) (yield : point -> v subst -> unit) : unit =
+    let open struct
+      type 'r iter = ('r -> unit) -> unit
+      type ('r1, 'r2) iter2 = ('r1 -> 'r2 -> unit) -> unit
+      type 'p matcher = v subst -> 'p -> (point, v subst) iter2
+    end in
+
+    let bind_or_test env v x yield =
+      match List.assoc v env with
+      | exception Not_found -> yield x ((v, x) :: env)
+      | y -> if equal x y then yield x env else ()
+    in
+
+    let rec match_all : v pattern matcher
+      = fun env p yield ->
+        partitions |> Partitions.foreach_key @@ fun repr ->
+        match_in_class repr env p yield
+ 
+    and match_in_class : Repr.t -> v pattern matcher
+      = fun repr env p yield ->
+      match p with
+      | Var v -> bind_or_test env v repr yield
+      | S ps ->
+        match Partitions.find partitions repr with
+        | exception Not_found -> ()
+        | partition ->
+          match_in_partition partition env ps yield
+  
+    and match_in_partition : class_partition -> (v pattern Discr.structure) matcher
+      = fun partition env ps yield ->
+        let discr = Discr.discriminate ps in
+        ByDiscr.find_all partition discr |> List.iter @@ fun point_set ->
+        point_set |> PointSet.iter @@ fun x ->
+        match_at_point x env ps yield
+  
+    and match_at_point : point -> v pattern Discr.structure matcher =
+      fun x env ps yield ->
+      let cur_iter : 'v subst iter ref = ref (fun yield -> yield env) in
+      Discr.iter2 (fun p' x' ->
+        let prev_iter = !cur_iter in
+        cur_iter := fun yield ->
+          prev_iter @@ fun env' ->
+          match_in_class (U.find x') env' p' (fun _p env -> yield env)
+      ) ps (S.get x);
+      !cur_iter (yield x)
+    in match_all [] p yield
+
+  let equate lhs rhs =
+    find_all lhs (fun p env ->
+      let q = instantiate rhs env in
+      equate p q
+    )
+
+  type 'v rule = 'v pattern * 'v pattern
+  let rewrite rules =
+    let compute_num_terms () =
+      process (); check ();
+      H.HashSet.cardinal H.h
+    in
+    let rec loop ~num_terms =
+      List.iter (fun (lhs, rhs) -> equate lhs rhs) rules;
+      let num_terms_after = compute_num_terms () in
+      if num_terms_after = num_terms then ()
+      else loop ~num_terms:num_terms_after
+    in loop ~num_terms:(compute_num_terms ())
+end
 
 (* -------------------------------------------------------------------------- *)
 
