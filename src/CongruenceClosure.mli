@@ -113,7 +113,7 @@ module Make (Structure : STRUCTURE) () : sig
        The second point is the survivor, that is, the representative
        of the remaining equivalence class. *)
     type fusion =
-      point -> point -> unit
+      victim:point -> survivor:point -> unit
 
     (**A "point loses structure" event takes place when a point that has
        nonnull structure loses its structure. This happens when the

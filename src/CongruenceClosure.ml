@@ -268,7 +268,7 @@ module Watch = struct
     point -> structure -> unit
 
   type fusion =
-    point -> point -> unit
+    victim:point -> survivor:point -> unit
 
   type point_loses_structure =
     point -> structure -> unit
@@ -311,8 +311,8 @@ module Trigger = struct
   let new_point_with_structure (p : point) (s : structure) =
     List.iter (fun o -> o p s) observers.new_point_with_structure
 
-  let fusion (victim : point) (survivor : point) =
-    List.iter (fun o -> o victim survivor) observers.fusion
+  let fusion ~(victim : point) ~(survivor : point) =
+    List.iter (fun o -> o ~victim ~survivor) observers.fusion
 
   let point_loses_structure (p : point) (s : structure) =
     List.iter (fun o -> o p s) observers.point_loses_structure
@@ -1167,7 +1167,7 @@ let process_equation (x, y) =
     (* The victim no longer has a parent list. *)
     Parent.kill victim;
     (* Invoke the observer. *)
-    Trigger.fusion victim survivor
+    Trigger.fusion ~victim ~survivor
   end
 
 (* -------------------------------------------------------------------------- *)
