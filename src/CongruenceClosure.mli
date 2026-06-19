@@ -52,7 +52,7 @@ end
    algorithm. This instance has mutable internal state. *)
 module Make (Structure : STRUCTURE) () : sig
 
-  (**A point can be thought of as a variable [x]. *)
+  (** A point can be thought of as a variable [x]. *)
   type point
 
   (**A structure is a term of depth 1 whose leaves are points.
