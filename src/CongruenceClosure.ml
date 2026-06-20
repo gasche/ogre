@@ -1349,8 +1349,13 @@ module Match (Discr : STRUCTURE_DISCR with type 'a structure = 'a GStructure.t) 
     in inst p
 
   (** For each equivalence class of points, we maintain a partition of
-      the set of points per discriminant. *)
-  module PointSet = U.HashSet(U)
+      the set of points per discriminant.
+      We do not remove points from this set when they lose their structure
+      (because our point-set data structure is just a vector, without an
+      efficient [remove] operation), only on the next traversal,
+      so points with null structure may remain in the set.
+  *)
+  module PointSet = U.Vector
   module ByDiscr = Hashtbl.Make(Discr)
   type class_partition = PointSet.t ByDiscr.t
   module Partitions = U.HashMap(U)(struct type t = class_partition end)
@@ -1365,20 +1370,25 @@ module Match (Discr : STRUCTURE_DISCR with type 'a structure = 'a GStructure.t) 
     let partitions = Partitions.create () in
     (* then iterate over all points with structure and add them
        to the right point-set. *)
-    H.iter (fun p ->
-      let repr = U.find p in
-      let discr = Discr.discriminate (S.get p) in
+    H.iter (fun x ->
+      let repr = U.find x in
       let partition =
-        Partitions.find_value_else_add partitions repr (ByDiscr.create 1) in
+        try Partitions.find partitions repr
+        with Not_found ->
+          let partition = ByDiscr.create 1 in
+          let absent = Partitions.replace partitions repr partition in
+          assert absent;
+          partition
+      in
+      let discr = Discr.discriminate (S.get x) in
       let point_set =
         try ByDiscr.find partition discr
-        with _ ->
-          let s = PointSet.create () in
-          ByDiscr.add partition discr s;
-          s
+        with Not_found ->
+          let point_set = PointSet.create () in
+          ByDiscr.replace partition discr point_set;
+          point_set
       in
-      let absent = PointSet.replace point_set p in
-      assert absent
+      PointSet.push point_set x
     );
     partitions
 
@@ -1387,10 +1397,10 @@ module Match (Discr : STRUCTURE_DISCR with type 'a structure = 'a GStructure.t) 
     assert (U.is_representative repr);
     partition |> ByDiscr.iter @@ fun discr point_set ->
     point_set |> PointSet.iter @@ fun x ->
-    let s = S.get x in
     assert (U.equiv x repr);
-    assert (Structure.nonnull s);
-    assert Discr.(equal (discriminate s) discr);
+    let s = S.get x in
+    if Structure.nonnull s then
+      assert Discr.(equal (discriminate s) discr);
     ()
 
   let () = register_check partitions_invariant
@@ -1404,27 +1414,11 @@ module Match (Discr : STRUCTURE_DISCR with type 'a structure = 'a GStructure.t) 
   let () = Watch.new_point_with_structure (fun x s ->
     let discr = Discr.discriminate s in
     assert (is_canonical x);
-    let point_set = PointSet.create () in
-    let absent = PointSet.add_if_absent point_set x in
-    assert absent;
+    let point_set = PointSet.of_list [x] in
     let partition = ByDiscr.create 1 in
     ByDiscr.add partition discr point_set;
     let absent = Partitions.add_if_absent partitions x partition in
     assert absent;
-  )
-
-  (* If a point loses its structure, we remove it from the
-     corresponding pointset of its representative. *)
-  let () = Watch.point_loses_structure (fun ~victim ~survivor -> 
-    let repr = Repr.of_point victim in
-    let partition = Partitions.find partitions repr in
-    let s = S.get survivor in
-    let discr = Discr.discriminate s in
-    match ByDiscr.find partition discr with
-    | exception Not_found ->
-      invalid_arg "All points should be included in a point_set"
-    | point_set ->
-      PointSet.remove point_set victim
   )
 
   (* When two equivalence classes get fused, we fuse their partitions together. *)
@@ -1442,13 +1436,30 @@ module Match (Discr : STRUCTURE_DISCR with type 'a structure = 'a GStructure.t) 
           | exception Not_found ->
             ByDiscr.add survivor_partition discr victim_set
           | survivor_set ->
-            victim_set |> PointSet.iter (fun x ->
-              ignore (PointSet.add_if_absent survivor_set x)
-            )
+            PointSet.append survivor_set victim_set
         )
       end
   )
 
+  (* We iterate on the point-set represented as vector,
+     removing the points with a null structure at the same time. *)
+  let pointset_iter f point_set =
+    let length = ref (PointSet.length point_set) in
+    let cur = ref 0 in
+    while !cur < !length do
+      let x = PointSet.unsafe_get point_set !cur in
+      let s = S.get x in
+      if Structure.nonnull s then begin
+        f x s;
+        incr cur;
+      end else begin
+        let x' = PointSet.pop_last point_set in
+        decr length;
+        if !cur < !length then
+          PointSet.unsafe_set point_set !cur x'
+      end
+    done
+  
 
   (* A naive implementation of rule rewriting, where we consider all
      terms during each rewriting step. Instead we should do the following:
@@ -1483,22 +1494,27 @@ module Match (Discr : STRUCTURE_DISCR with type 'a structure = 'a GStructure.t) 
         | partition ->
           match_in_partition partition env ps yield
   
-    and match_in_partition : class_partition -> (v pattern Discr.structure) matcher
+    and match_in_partition : class_partition -> v pattern Discr.structure matcher
       = fun partition env ps yield ->
         let discr = Discr.discriminate ps in
         ByDiscr.find_all partition discr |> List.iter @@ fun point_set ->
-        point_set |> PointSet.iter @@ fun x ->
-        match_at_point x env ps yield
+        match_in_point_set point_set env ps yield
+
+    and match_in_point_set : PointSet.t -> v pattern Discr.structure matcher
+      = fun point_set env ps yield ->
+        pointset_iter (fun x s ->
+          match_at_point x s env ps yield
+        ) point_set
   
-    and match_at_point : point -> v pattern Discr.structure matcher =
-      fun x env ps yield ->
+    and match_at_point : point -> structure -> v pattern Discr.structure matcher =
+      fun x s env ps yield ->
       let cur_iter : 'v subst iter ref = ref (fun yield -> yield env) in
       Discr.iter2 (fun p' x' ->
         let prev_iter = !cur_iter in
         cur_iter := fun yield ->
           prev_iter @@ fun env' ->
           match_in_class (U.find x') env' p' (fun _p env -> yield env)
-      ) ps (S.get x);
+      ) ps s;
       !cur_iter (yield x)
     in match_all [] p yield
 
